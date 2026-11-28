@@ -47,7 +47,17 @@ Wayfire's `layer-output` plugin; `wayland/README.md` has the details.
   the widget caches for 15 minutes. Click the refresh icon in the weather
   card's header to fetch immediately (`lua/weather.lua` → `bin/weather.py
   --refresh`): it turns yellow while fetching and red if the fetch failed.
-  - Potentially looking to implement other data sources in the future
+  - The card follows you around. By default it finds its location by IP
+    geolocation (ipinfo.io, falling back to ipapi.co), then uses the nearest
+    BOM weather station and the nearest town/metro forecast area
+    (`bin/weatherloc.py`). The location is re-checked hourly, at once when
+    you join a different network, and whenever you click refresh.
+  - Outside Australia, or more than 50 km from a BOM station, the whole card
+    comes from Open-Meteo instead.
+  - IP geolocation can be coarse (often the state capital, or a VPN's exit
+    point). To pin a spot, set `WEATHER_LOCATION="-31.95,115.86"` in the
+    environment conky is started from. To pin a BOM station the way it worked
+    before, set `WEATHER_WMO` (see the docstring in `bin/weather.py`).
 - Fuel prices come from FuelWatch WA's public RSS feed: the
   statewide average across every reporting site, then the five cheapest in
   Perth metro (FuelWatch regions 25/26/27; `FUEL_REGIONS` to change).

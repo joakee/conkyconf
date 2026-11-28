@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """Bureau of Meteorology -> conky markup for the gruvbox-dark weather widget.
 
-Two public BOM products, both over HTTPS and both carrying the Bureau's
-standard copyright terms (http://www.bom.gov.au/other/copyright.shtml):
+The card follows the machine around: bin/weatherloc.py works out where it is
+(IP geolocation by default, or a fixed point) and which BOM products cover
+that spot. Two public BOM products, both over HTTPS and both carrying the
+Bureau's standard copyright terms (http://www.bom.gov.au/other/copyright.shtml):
 
-  observations  /fwo/IDW60801/IDW60801.94608.json
-                Perth Metro AWS, station 009225 -- an actual thermometer about
-                4 km from the CBD, reporting every ~10 minutes.
-  forecast      /fwo/IDW12300.xml
-                Perth metropolitan precis, used only for the condition
-                descriptor: the AWS reports no present-weather field.
+  observations  /fwo/IDx60801/IDx60801.<wmo>.json
+                the nearest automatic weather station -- an actual
+                thermometer, reporting every ~10 minutes. At home that is
+                Perth Metro AWS (station 009225, WMO 94608).
+  forecast      /fwo/<precis product>.xml
+                the nearest town or metropolitan precis area, for the
+                condition, min/max and (metro areas only) the UV alert: the
+                AWS reports no present-weather field.
 
 Deliberately NOT api.weather.bom.gov.au. That endpoint is the undocumented
 backend for the Bureau's own website and every response it returns says
-"You must not use, copy or share it". The two products above are the
-publicly published equivalents and carry no such restriction.
+"You must not use, copy or share it". The products above are the publicly
+published equivalents and carry no such restriction.
 
 The hourly temperature row (next 12 h) and the 24 h rainfall graph come from
 Open-Meteo's hourly
@@ -26,6 +30,11 @@ last refresh onwards. They are drawn in Cairo by
 lua/weather.lua from a Lua table this script drops in $XDG_RUNTIME_DIR, the
 same arrangement as the batteries card; the text only reserves their space.
 
+The same Open-Meteo request also brings current conditions and today's
+min/max/UV. Those stand in for whatever BOM cannot give: everything, outside
+Australia or far from any station; the UV, for the towns whose precis has no
+UV alert.
+
 Sun times are computed locally with the NOAA solar position algorithm. They
 are pure astronomy -- latitude, longitude and the date -- so they need no
 network. That is what made leaving wttr.in possible: bundling twilight times
@@ -33,18 +42,24 @@ with the weather was the only thing it did that BOM does not.
 
 Prints the widget body on stdout for ${execpi}. Never blocks on the network:
 the cache is always rendered immediately and a refresh is forked into the
-background once it goes stale, so a slow or unreachable BOM shows the last
-good reading rather than freezing the conky process.
+background once it goes stale (or the machine joins another network), so a
+slow or unreachable BOM shows the last good reading rather than freezing the
+conky process.
 
 Env:
-  WEATHER_TTL      seconds before a refresh is triggered (default 900)
-  WEATHER_WMO      station WMO id (default 94608, Perth Metro)
+  WEATHER_TTL       seconds before a refresh is triggered (default 900)
+  WEATHER_LOCATION  "auto" (default: IP geolocation) or a fixed "LAT,LON"
+  WEATHER_LAT       with WEATHER_LON, the same as a fixed WEATHER_LOCATION
+  WEATHER_LON
+  WEATHER_GEO_TTL   seconds an IP location is trusted (default 3600)
+  See bin/weatherloc.py for how the location and the BOM sites are found.
+
+Pinning a station by hand, as before location lookup existed, still works:
+setting WEATHER_WMO turns all of the above off and uses exactly
+  WEATHER_WMO      station WMO id (e.g. 94608, Perth Metro)
   WEATHER_OBS_ID   observations product (default IDW60801, Western Australia)
   WEATHER_FCST_ID  precis forecast product (default IDW12300, Perth metro)
   WEATHER_AREA     forecast area within that product (default Perth)
-  WEATHER_LAT      override the latitude used for the sun times
-  WEATHER_LON      override the longitude used for the sun times
-                   (both also place the hourly forecast)
 """
 
 import datetime as dt
@@ -61,19 +76,27 @@ import time
 # urllib alone is ~20 ms of import that a cache-only render never needs.
 
 TTL = int(os.environ.get("WEATHER_TTL", "900"))
-WMO = os.environ.get("WEATHER_WMO", "94608")
+# Legacy pinned-station mode; see the docstring.
+WMO = os.environ.get("WEATHER_WMO")
 OBS_ID = os.environ.get("WEATHER_OBS_ID", "IDW60801")
 FCST_ID = os.environ.get("WEATHER_FCST_ID", "IDW12300")
 AREA = os.environ.get("WEATHER_AREA", "Perth")
 
 OBS_URL = f"https://www.bom.gov.au/fwo/{OBS_ID}/{OBS_ID}.{WMO}.json"
 FCST_URL = f"https://www.bom.gov.au/fwo/{FCST_ID}.xml"
-# 25 hourly points: the current hour, then 24 more.
-HOURLY_URL = (
+# Hourly: 25 points, the current hour then 24 more. Current and daily are the
+# fallback for whatever BOM does not cover (see the docstring).
+OPEN_METEO_URL = (
     "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
     "&hourly=temperature_2m,precipitation&forecast_hours=25"
+    "&current=temperature_2m,apparent_temperature,relative_humidity_2m,"
+    "wind_speed_10m,weather_code,is_day"
+    "&daily=temperature_2m_max,temperature_2m_min,uv_index_max&forecast_days=1"
     "&timeformat=unixtime&timezone=auto"
 )
+# Where the card last was. Used as the hourly forecast's location while a
+# pinned station's own coordinates are unknown.
+HOME = (-31.95, 115.86)
 UA = "conky-gruvbox-weather/1.0 (personal desktop widget)"
 
 CACHE_DIR = os.path.join(
@@ -143,6 +166,28 @@ GLYPH = {
 }
 FALLBACK = ("\U000F0599", "\U000F0594")
 
+# Open-Meteo's WMO weather codes, as (BOM icon code, text), so a fallback
+# reading draws with the same glyphs as a BOM one.
+WMO_CODE = {
+    0: (1, "Clear"), 1: (3, "Mostly clear"), 2: (3, "Partly cloudy"),
+    3: (4, "Cloudy"), 45: (10, "Fog"), 48: (10, "Fog"),
+    51: (8, "Light drizzle"), 53: (8, "Drizzle"), 55: (8, "Drizzle"),
+    56: (8, "Freezing drizzle"), 57: (8, "Freezing drizzle"),
+    61: (8, "Light rain"), 63: (12, "Rain"), 65: (12, "Heavy rain"),
+    66: (12, "Freezing rain"), 67: (12, "Freezing rain"),
+    71: (15, "Light snow"), 73: (15, "Snow"), 75: (15, "Heavy snow"),
+    77: (15, "Snow grains"), 80: (17, "Light showers"), 81: (11, "Showers"),
+    82: (18, "Heavy showers"), 85: (15, "Snow showers"),
+    86: (15, "Snow showers"), 95: (16, "Thunderstorm"),
+    96: (16, "Thunderstorm"), 99: (16, "Thunderstorm"),
+}
+
+
+def uv_category(uv):
+    """WHO categories, as the BOM UV alert words them."""
+    return ("Low" if uv < 3 else "Moderate" if uv < 6 else "High" if uv < 8
+            else "Very High" if uv < 11 else "Extreme")
+
 
 def get(url, timeout):
     import gzip
@@ -158,103 +203,205 @@ def get(url, timeout):
         return raw
 
 
-def fetch(timeout):
-    """Pull both products and replace the cache atomically. Raises on failure,
-    which leaves the previous good reading in place."""
+def sites(timeout, force_geo, build_index=True):
+    """Where to read from: (location, observation candidates, precis area).
+
+    location is None in pinned-station mode, where the observation's own
+    coordinates stand in for it. The candidates are (url, km) pairs, nearest
+    first; the area is (product url, area description) or None."""
+    if WMO:
+        return None, [(OBS_URL, 0)], (FCST_URL, AREA)
+    import weatherloc
+
+    loc = weatherloc.locate(CACHE_DIR, get, timeout, force=force_geo)
+    stations, area = [], None
+    # Outside Australia there is nothing to find, so the index (a ~2.6 MB
+    # station list) is not worth fetching. A fixed point has no country and
+    # is simply measured against it.
+    if loc.get("country") in (None, "", "AU"):
+        try:
+            if build_index or os.path.exists(weatherloc.index_path(CACHE_DIR)):
+                idx = weatherloc.index(CACHE_DIR, get, timeout)
+                found, area = weatherloc.bom_sites(idx, loc["lat"], loc["lon"])
+                stations = [(url, d) for url, _name, d in found]
+        except Exception as exc:
+            print(f"no BOM index: {exc}", file=sys.stderr)
+    return loc, stations, area
+
+
+def observation(candidates, timeout):
+    """The first candidate station that has a temperature, as (header, rec)."""
+    for url, _ in candidates:
+        try:
+            obs = json.loads(get(url, timeout))["observations"]
+            if obs["data"] and obs["data"][0].get("air_temp") is not None:
+                return obs["header"][0], obs["data"][0]
+        except Exception as exc:
+            print(f"{url}: {exc}", file=sys.stderr)
+    return None, None
+
+
+def precis(url, name, timeout):
+    """Condition, min/max and UV for one precis area."""
     import re
     import xml.etree.ElementTree as ET
 
-    obs = json.loads(get(OBS_URL, timeout))["observations"]
-    head, rec = obs["header"][0], obs["data"][0]
-    if rec.get("air_temp") is None:
-        raise ValueError("observation has no air_temp")
+    out = {"icon": None, "cond": "", "temp_min": None, "temp_max": None,
+           "uv_index": None, "uv_category": None}
+    root = ET.fromstring(get(url, timeout))
+    found = False
+    for area in root.iter("area"):
+        if area.get("type") == "location" and area.get("description") == name:
+            found = True
+            period = next(iter(area), None)
+            if period is not None:
+                for el in period:
+                    if el.get("type") == "forecast_icon_code":
+                        out["icon"] = int(el.text)
+                    elif el.get("type") == "precis":
+                        out["cond"] = (el.text or "").strip().rstrip(".")
+            # Whichever half-day has already happened is missing its
+            # min/max (there is no "yesterday's high" to report late at
+            # night), so take the first period that has both -- today's
+            # while its max is still ahead of it, tomorrow's once it is
+            # not.
+            for p in area:
+                pmin = pmax = None
+                for el in p:
+                    if el.get("type") == "air_temperature_minimum":
+                        pmin = float(el.text)
+                    elif el.get("type") == "air_temperature_maximum":
+                        pmax = float(el.text)
+                if pmin is not None and pmax is not None:
+                    out["temp_min"], out["temp_max"] = pmin, pmax
+                    break
+        elif area.get("type") == "metropolitan":
+            # The UV alert lives in this summary area, not the location
+            # one, and drops off the same way once today's peak UV time
+            # has passed. Only the capitals' metro products have one.
+            for p in area:
+                for el in p:
+                    if el.get("type") != "uv_alert" or not el.text:
+                        continue
+                    m = re.search(r"reach (\d+)\s*\[([^\]]+)\]", el.text)
+                    if m:
+                        out["uv_index"] = int(m.group(1))
+                        out["uv_category"] = m.group(2)
+                if out["uv_index"] is not None:
+                    break
+    if not found:
+        raise ValueError(f"no area {name!r} in {url}")
+    return out
 
-    # The forecast is a nice-to-have; a missing condition should not throw away
-    # a perfectly good temperature reading.
-    icon, precis = None, ""
-    temp_min, temp_max = None, None
-    uv_index, uv_category = None, None
+
+def fetch(timeout, force_geo=False, build_index=True):
+    """Pull everything and replace the cache atomically. Raises on failure,
+    which leaves the previous good reading in place."""
+    prev = previous()
+    loc, candidates, area = sites(timeout, force_geo, build_index)
+    head, rec = observation(candidates, timeout)
+
+    if loc:
+        lat, lon = loc["lat"], loc["lon"]
+    elif rec and rec.get("lat") is not None:
+        lat, lon = rec["lat"], rec["lon"]
+    else:
+        lat, lon = HOME
+
+    # Open-Meteo is the hourly graphs everywhere and the whole card where BOM
+    # has no station. Losing it should cost only the graphs while BOM is up.
     try:
-        root = ET.fromstring(get(FCST_URL, timeout))
-        for area in root.iter("area"):
-            if area.get("description") != AREA:
-                continue
-            if area.get("type") == "location":
-                period = next(iter(area), None)
-                if period is not None:
-                    for el in period:
-                        if el.get("type") == "forecast_icon_code":
-                            icon = int(el.text)
-                        elif el.get("type") == "precis":
-                            precis = (el.text or "").strip().rstrip(".")
-                # Whichever half-day has already happened is missing its
-                # min/max (there is no "yesterday's high" to report late at
-                # night), so take the first period that has both -- today's
-                # while its max is still ahead of it, tomorrow's once it is
-                # not.
-                for p in area:
-                    pmin = pmax = None
-                    for el in p:
-                        if el.get("type") == "air_temperature_minimum":
-                            pmin = float(el.text)
-                        elif el.get("type") == "air_temperature_maximum":
-                            pmax = float(el.text)
-                    if pmin is not None and pmax is not None:
-                        temp_min, temp_max = pmin, pmax
-                        break
-            elif area.get("type") == "metropolitan":
-                # The UV alert lives in this summary area, not the location
-                # one, and drops off the same way once today's peak UV time
-                # has passed.
-                for p in area:
-                    for el in p:
-                        if el.get("type") != "uv_alert" or not el.text:
-                            continue
-                        m = re.search(r"reach (\d+)\s*\[([^\]]+)\]", el.text)
-                        if m:
-                            uv_index = int(m.group(1))
-                            uv_category = m.group(2)
-                    if uv_index is not None:
-                        break
-    except Exception:
-        # A failed precis fetch used to write nulls over the last good
-        # forecast, so min/max/UV/condition vanished from the card for a whole
-        # TTL. Carry the previous values forward instead; the forecast only
-        # changes a few times a day.
-        try:
-            prev = previous()
-            icon, precis = prev.get("icon"), prev.get("cond") or ""
-            temp_min, temp_max = prev.get("temp_min"), prev.get("temp_max")
-            uv_index = prev.get("uv_index")
-            uv_category = prev.get("uv_category")
-        except Exception:
-            pass
+        om = json.loads(get(OPEN_METEO_URL.format(lat=lat, lon=lon), timeout))
+    except Exception as exc:
+        if rec is None:
+            raise
+        print(f"open-meteo: {exc}", file=sys.stderr)
+        om = {}
+    cur = om.get("current") or {}
+    day = {k: (v or [None])[0] for k, v in (om.get("daily") or {}).items()}
 
-    data = {
-        "loc": ", ".join(x for x in (rec.get("name"), head.get("state")) if x),
-        "temp": rec["air_temp"],
-        "feels": rec.get("apparent_t"),
-        "humidity": rec.get("rel_hum"),
-        "wind_spd": rec.get("wind_spd_kmh"),
-        "temp_min": temp_min,
-        "temp_max": temp_max,
-        "uv_index": uv_index,
-        "uv_category": uv_category,
-        "cond": precis,
-        "icon": icon,
-        "obs_local": rec.get("local_date_time_full", ""),
-        "lat": rec.get("lat"),
-        "lon": rec.get("lon"),
-        "station": (rec.get("name") or "") + " " + str(rec.get("wmo") or ""),
-    }
+    if rec is None and cur.get("temperature_2m") is None:
+        raise ValueError("no observation from BOM or Open-Meteo")
+
+    # Carry the forecast forward over a failed fetch only while it is still
+    # for the same place: the forecast changes a few times a day, the place
+    # can change with every refresh.
+    same_place = (
+        prev.get("lat") is not None
+        and abs(prev["lat"] - lat) < 0.05 and abs(prev["lon"] - lon) < 0.05
+    )
+    fc = None
+    if area:
+        try:
+            fc = precis(area[0], area[1], timeout)
+        except Exception as exc:
+            print(f"precis: {exc}", file=sys.stderr)
+            if same_place and prev.get("area") == area[1]:
+                fc = {k: prev.get(k) for k in (
+                    "icon", "cond", "temp_min", "temp_max",
+                    "uv_index", "uv_category")}
+    if fc is None:
+        fc = {"icon": None, "cond": "",
+              "temp_min": day.get("temperature_2m_min"),
+              "temp_max": day.get("temperature_2m_max"),
+              "uv_index": None, "uv_category": None}
+    # Some precis areas go without a condition for part of the day; fill
+    # the gap from Open-Meteo rather than leave the line blank.
+    if fc.get("icon") is None or not fc.get("cond"):
+        code = WMO_CODE.get(cur.get("weather_code"))
+        if code:
+            icon = 2 if code[0] == 1 and cur.get("is_day") == 0 else code[0]
+            if fc.get("icon") is None:
+                fc["icon"] = icon
+            if not fc.get("cond"):
+                fc["cond"] = code[1]
+    if fc.get("uv_index") is None and day.get("uv_index_max") is not None:
+        uv = round(day["uv_index_max"])
+        fc["uv_index"], fc["uv_category"] = uv, uv_category(uv)
+
+    if rec is not None:
+        where = ", ".join(x for x in (rec.get("name"), head.get("state")) if x)
+        data = {
+            "loc": where,
+            "temp": rec["air_temp"],
+            "feels": rec.get("apparent_t"),
+            "humidity": rec.get("rel_hum"),
+            "wind_spd": rec.get("wind_spd_kmh"),
+            "obs_local": rec.get("local_date_time_full", ""),
+            "station": (rec.get("name") or "") + " " + str(rec.get("wmo") or ""),
+        }
+    else:
+        where = ", ".join(
+            x for x in ((loc or {}).get("city"), (loc or {}).get("region")) if x
+        ) or f"{lat:.2f}, {lon:.2f}"
+        t = cur.get("time")
+        data = {
+            "loc": where,
+            "temp": round(cur["temperature_2m"], 1),
+            "feels": cur.get("apparent_temperature"),
+            "humidity": cur.get("relative_humidity_2m"),
+            "wind_spd": cur.get("wind_speed_10m"),
+            "obs_local": (dt.datetime.fromtimestamp(t).strftime("%Y%m%d%H%M%S")
+                          if t else ""),
+            "station": "open-meteo",
+        }
+    data.update(fc)
+    data.update({
+        "lat": lat, "lon": lon,
+        "area": area[1] if area else None,
+        "src": (loc or {}).get("src", "pinned"),
+        "route": (loc or {}).get("route"),
+        # A first paint taken before the BOM index existed; refreshed at once.
+        "provisional": not build_index and rec is None and loc is not None
+        and loc.get("country") in (None, "", "AU"),
+    })
+
     # Like the precis, the graphs are a nice-to-have: keep the last good
     # series rather than losing the graphs to one failed request.
     try:
-        lat = os.environ.get("WEATHER_LAT", rec.get("lat") or -31.95)
-        lon = os.environ.get("WEATHER_LON", rec.get("lon") or 115.86)
-        data["hourly"] = fetch_hourly(float(lat), float(lon), timeout)
+        data["hourly"] = hourly(om["hourly"])
     except Exception:
-        data["hourly"] = previous().get("hourly")
+        data["hourly"] = prev.get("hourly") if same_place else None
     tmp = CACHE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(data, f)
@@ -271,8 +418,7 @@ def previous():
         return {}
 
 
-def fetch_hourly(lat, lon, timeout):
-    h = json.loads(get(HOURLY_URL.format(lat=lat, lon=lon), timeout))["hourly"]
+def hourly(h):
     rows = [
         (t, temp, rain or 0.0)
         for t, temp, rain in zip(
@@ -418,7 +564,10 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--refresh":
         # Refresh now, ignoring the TTL, and report success through the exit
         # status. Used both by the stale-cache background refresh and by a
-        # click on the widget's refresh icon (lua/weather.lua). If a refresh
+        # click on the widget's refresh icon (lua/weather.lua). A click also
+        # looks the location up again, since "I have just moved" is the
+        # likeliest reason to click; the background one (--auto) trusts the
+        # cached location until it expires or the network changes. If a refresh
         # is already in flight this one is redundant and just leaves --
         # renders run every second, so a blocking lock would queue up a
         # fetch per render for as long as BOM was slow.
@@ -429,7 +578,7 @@ def main():
                 return 0
             t0 = time.monotonic()
             try:
-                fetch(20)
+                fetch(20, force_geo="--auto" not in sys.argv)
                 ok = True
             except Exception as exc:
                 print(f"refresh failed: {exc}", file=sys.stderr)
@@ -452,29 +601,43 @@ def main():
     data = None
     if age is None:
         # Nothing to show at all: one short synchronous fetch, so the widget is
-        # populated on first paint rather than blank for a whole interval.
+        # populated on first paint rather than blank for a whole interval. It
+        # skips building the BOM station index (a few MB), so it may come
+        # from Open-Meteo alone; the background refresh below fixes that up.
         try:
-            data = fetch(8)
+            data = fetch(8, build_index=False)
+            age = 0
         except Exception:
             pass
-    elif age >= TTL and not refreshing():
-        # Detached refresh. Output must be discarded or execpi waits on us.
-        subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), "--refresh"],
-            start_new_session=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
 
     if data is None:
         try:
             with open(CACHE) as f:
                 data = json.load(f)
         except Exception:
-            graphs(None)
-            print(header("\U000F0590"))
-            print("${voffset 2}${color5}waiting for BOM")
-            return 0
+            data = None
+
+    stale = age is None or age >= TTL or (data or {}).get("provisional")
+    if not stale and data and data.get("route") is not None:
+        # Joined another network: the place may have changed, so do not wait
+        # out the TTL. Only an IP-located card records a route.
+        import weatherloc
+
+        stale = weatherloc.route_fingerprint() != data["route"]
+    if stale and not refreshing():
+        # Detached refresh. Output must be discarded or execpi waits on us.
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--refresh", "--auto"],
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    if data is None:
+        graphs(None)
+        print(header("\U000F0590"))
+        print("${voffset 2}${color5}waiting for weather")
+        return 0
 
     now = dt.datetime.now().astimezone()
     lat = float(os.environ.get("WEATHER_LAT", data.get("lat") or -31.95))
