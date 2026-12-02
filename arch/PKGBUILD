@@ -2,7 +2,7 @@
 
 pkgname=conky-gruvbox-dark-git
 _pkgname=conky-gruvbox-dark
-pkgver=r33.acba34a
+pkgver=r35.a3702a7
 pkgrel=1
 pkgdesc="Gruvbox-dark conky widget stack: rounded cards for CPU, memory, weather, fuel prices, now playing, batteries and countdowns"
 arch=('any')
@@ -23,6 +23,8 @@ optdepends=(
   'wayfire: Wayland session support (wayland/; also needs conky>=1.25.4 and the layer-output plugin, see wayland/README.md)'
   'podctl: AirPods battery levels on the batteries card'
   'libimobiledevice: iPhone battery level on the batteries card'
+  'geoclue: Wi-Fi based location for the weather card (WEATHER_GEOLOCATION=geoclue)'
+  'python-gobject: Wi-Fi based location for the weather card (WEATHER_GEOLOCATION=geoclue)'
 )
 provides=("$_pkgname")
 conflicts=("$_pkgname")
@@ -46,8 +48,13 @@ package() {
   # reference, and arch/ is this packaging.
   local share="$pkgdir/usr/share/$_pkgname"
   install -d "$share"
-  cp -r --no-preserve=ownership start.sh widget-common.lua bin lua widgets wayland "$share/"
+  cp -r --no-preserve=ownership start.sh widget-common.lua weather.conf bin lua widgets wayland "$share/"
   find "$share" -name __pycache__ -prune -exec rm -rf {} +
+
+  # Lets the weather card use GeoClue (WEATHER_GEOLOCATION=geoclue). Harmless
+  # without geoclue installed: nothing reads the directory then.
+  install -Dm644 geoclue/90-conky-gruvbox-dark.conf \
+    "$pkgdir/etc/geoclue/conf.d/90-conky-gruvbox-dark.conf"
 
   install -Dm755 "$srcdir/$_pkgname" "$pkgdir/usr/bin/$_pkgname"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$_pkgname/README.md"
