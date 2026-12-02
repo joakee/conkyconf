@@ -7,19 +7,38 @@ Location
 --------
 WEATHER_LOCATION picks where the coordinates come from:
 
-  auto (default)  IP geolocation (ipinfo.io, then ipapi.co as a fallback).
-                  Cached for WEATHER_GEO_TTL seconds (default 3600), but
-                  looked up again at once if the default route changes -- a
-                  new network is the usual sign the machine has moved. A
-                  failed lookup keeps the last good location.
+  auto (default)  look the location up, by the method WEATHER_GEOLOCATION
+                  names (below). Cached for WEATHER_GEO_TTL seconds (default
+                  3600), but looked up again at once if the default route
+                  changes -- a new network is the usual sign the machine has
+                  moved -- or the method is changed. A failed lookup keeps the
+                  last good location.
   LAT,LON         a fixed point, e.g. "-31.95,115.86".
 
 WEATHER_LAT and WEATHER_LON, both set, are the same as a fixed LAT,LON.
 
-IP geolocation is only as good as the ISP's address registry. Australian
-consumer connections often resolve to the capital city of the state, or to
-wherever the ISP's gateway is, so a fixed LAT,LON is better when the card
-must be exact. A VPN moves the card to the VPN exit.
+WEATHER_GEOLOCATION picks how "auto" looks the location up:
+
+  ip (default)    IP geolocation: ipinfo.io, then ipapi.co as a fallback.
+                  Only as good as the ISP's address registry. Australian
+                  consumer connections often resolve to the capital city of
+                  the state, or to wherever the ISP's gateway is, and a VPN
+                  moves the card to the VPN exit.
+  geoclue         the system's GeoClue service, which places the machine from
+                  the Wi-Fi networks it can see (and GPS or a modem, where
+                  there is one), so a VPN does not move it. It is only as good
+                  as the Wi-Fi database GeoClue is configured with
+                  (/etc/geoclue/geoclue.conf, beaconDB by default): where that
+                  knows none of the visible networks, GeoClue itself falls
+                  back to the IP address, VPN and all. If GeoClue fails
+                  outright, this falls back to ip.
+
+GeoClue serves only apps its config allows -- the package installs
+/etc/geoclue/conf.d/90-conky-gruvbox-dark.conf for that -- and only while an
+"agent" is registered for the session to vouch for them. GNOME and a few
+other desktops run one; XFCE and most window managers do not. When none is
+running, the demo agent GeoClue ships is started for the length of the
+lookup and stopped again after it.
 
 BOM coverage
 ------------
@@ -39,6 +58,8 @@ import json
 import math
 import os
 import re
+import subprocess
+import sys
 import time
 
 GEO_TTL = int(os.environ.get("WEATHER_GEO_TTL", "3600"))
@@ -72,6 +93,21 @@ PRECIS_PRODUCTS = {
 }
 
 GEO_SOURCES = ("https://ipinfo.io/json", "https://ipapi.co/json/")
+
+METHOD = os.environ.get("WEATHER_GEOLOCATION", "ip").strip().lower() or "ip"
+
+# GeoClue knows the card by this id: it is the section name in the conf.d
+# file the package installs.
+GEOCLUE_ID = "conky-gruvbox-dark"
+DEMO_AGENT = "/usr/lib/geoclue-2.0/demos/agent"
+# A fix this good (metres) is a Wi-Fi or GPS one, and ends the wait at once.
+GOOD_M = 1000
+# How long to wait, after a coarser first fix, for one that good.
+SETTLE = 10
+# The agents GeoClue's stock config whitelists, by executable name. Any one of
+# them running for this user means there is no need to start the demo agent.
+AGENTS = {"agent", "gnome-shell", "io.elementary.desktop.agent-geoclue2",
+          "phosh", "lipstick"}
 
 
 def _paths(cache_dir):
@@ -151,6 +187,105 @@ def _geolocate(get, timeout):
     raise RuntimeError(f"geolocation failed: {err}")
 
 
+def _agent_running():
+    uid = os.getuid()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                argv0 = f.read().split(b"\0", 1)[0].decode(errors="replace")
+        except OSError:
+            continue
+        name = os.path.basename(argv0)
+        if name in AGENTS and (name != "agent" or "geoclue" in argv0):
+            return True
+    return False
+
+
+def _geoclue(timeout):
+    import gi
+
+    gi.require_version("Geoclue", "2.0")
+    from gi.repository import Geoclue, Gio, GLib
+
+    agent = None
+    if not _agent_running():
+        if not os.access(DEMO_AGENT, os.X_OK):
+            raise RuntimeError("no GeoClue agent running and no demo agent")
+        agent = subprocess.Popen(
+            [DEMO_AGENT], start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        # GeoClue holds every client until an agent has registered, so give it
+        # a moment to before asking.
+        time.sleep(1)
+    try:
+        loop = GLib.MainLoop()
+        cancel = Gio.Cancellable()
+        out = {}
+
+        # GeoClue answers first with whatever is quickest -- usually its
+        # IP-based guess, ~25 km out -- and only updates the location a few
+        # seconds later, once the Wi-Fi scan has been looked up. So a coarse
+        # first fix is held on to while waiting, up to SETTLE seconds (and
+        # within the overall timeout), for a GOOD_M one.
+        def accuracy():
+            return out["simple"].get_location().props.accuracy
+
+        def settled():
+            loop.quit()
+            return False
+
+        def updated(_simple, _pspec):
+            if accuracy() <= GOOD_M:
+                loop.quit()
+
+        def done(_src, res):
+            try:
+                out["simple"] = Geoclue.Simple.new_finish(res)
+            except Exception as exc:
+                out["err"] = exc
+                loop.quit()
+                return
+            if accuracy() <= GOOD_M:
+                loop.quit()
+                return
+            out["simple"].connect("notify::location", updated)
+            GLib.timeout_add(int(SETTLE * 1000), settled)
+
+        def expire():
+            out.setdefault("err", TimeoutError(f"no fix in {timeout} s"))
+            cancel.cancel()
+            loop.quit()
+            return False
+
+        Geoclue.Simple.new(GEOCLUE_ID, Geoclue.AccuracyLevel.EXACT, cancel, done)
+        GLib.timeout_add(int(timeout * 1000), expire)
+        loop.run()
+        if "simple" not in out:
+            raise RuntimeError(f"geoclue: {out.get('err')}")
+        fix = out["simple"].get_location()
+        return {
+            "lat": fix.props.latitude,
+            "lon": fix.props.longitude,
+            # Metres. ~25 km means GeoClue knew none of the Wi-Fi networks
+            # and went by the IP address instead.
+            "accuracy": fix.props.accuracy,
+            "how": fix.props.description or "",
+            "src": "geoclue",
+        }
+    finally:
+        if agent:
+            agent.terminate()
+            try:
+                agent.wait(2)
+            except subprocess.TimeoutExpired:
+                agent.kill()
+
+
 def locate(cache_dir, get, timeout, force=False):
     """Current location as {lat, lon, city?, region?, country?, src}."""
     fixed = _fixed()
@@ -163,18 +298,26 @@ def locate(cache_dir, get, timeout, force=False):
         cached
         and not force
         and cached.get("route") == route
+        and cached.get("method", "ip") == METHOD
         and time.time() - cached.get("t", 0) < GEO_TTL
     )
     if fresh:
         return cached
+    loc = None
+    if METHOD == "geoclue":
+        try:
+            loc = _geoclue(timeout)
+        except Exception as exc:
+            print(f"geoclue failed, using ip: {exc}", file=sys.stderr)
     try:
-        loc = _geolocate(get, timeout)
+        loc = loc or _geolocate(get, timeout)
     except Exception:
         if cached:
             return cached
         raise
     loc["t"] = time.time()
     loc["route"] = route
+    loc["method"] = METHOD
     _save(path, loc)
     return loc
 

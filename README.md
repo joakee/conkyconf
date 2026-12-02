@@ -54,10 +54,21 @@ Wayfire's `layer-output` plugin; `wayland/README.md` has the details.
     you join a different network, and whenever you click refresh.
   - Outside Australia, or more than 50 km from a BOM station, the whole card
     comes from Open-Meteo instead.
-  - IP geolocation can be coarse (often the state capital, or a VPN's exit
-    point). To pin a spot, set `WEATHER_LOCATION="-31.95,115.86"` in the
-    environment conky is started from. To pin a BOM station the way it worked
-    before, set `WEATHER_WMO` (see the docstring in `bin/weather.py`).
+  - Settings live in `weather.conf` (in `~/.config/conky/gruvbox-dark/`); an
+    environment variable of the same name wins over it.
+  - `WEATHER_GEOLOCATION` picks how the location is found: `ip` (default) or
+    `geoclue`. IP geolocation can be coarse (often the state capital) and a
+    VPN moves it to the VPN's exit point. GeoClue goes by the Wi-Fi networks
+    in range instead, so a VPN does not move it, but it is only as good as
+    GeoClue's Wi-Fi database (beaconDB by default); where that knows none of
+    the networks, GeoClue falls back to the IP address too. GeoClue mode needs
+    `geoclue` and `python-gobject`; the package installs
+    `/etc/geoclue/conf.d/90-conky-gruvbox-dark.conf` to allow the card, and
+    on desktops without a GeoClue agent (XFCE, most window managers) the card
+    starts GeoClue's demo agent only for the few seconds of each lookup.
+  - To pin a spot, set `WEATHER_LOCATION=-31.95,115.86` in `weather.conf`.
+    To pin a BOM station the way it worked before, set `WEATHER_WMO` (see the
+    docstring in `bin/weather.py`).
 - Fuel prices come from FuelWatch WA's public RSS feed: the
   statewide average across every reporting site, then the five cheapest in
   Perth metro (FuelWatch regions 25/26/27; `FUEL_REGIONS` to change).

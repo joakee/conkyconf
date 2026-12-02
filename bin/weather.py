@@ -51,7 +51,11 @@ Env:
   WEATHER_LOCATION  "auto" (default: IP geolocation) or a fixed "LAT,LON"
   WEATHER_LAT       with WEATHER_LON, the same as a fixed WEATHER_LOCATION
   WEATHER_LON
-  WEATHER_GEO_TTL   seconds an IP location is trusted (default 3600)
+  WEATHER_GEOLOCATION  how "auto" finds the location: "ip" (default) or
+                    "geoclue"
+  WEATHER_GEO_TTL   seconds a looked-up location is trusted (default 3600)
+  Any of these can also go in weather.conf beside widgets/, which is where
+  they are meant to be set; the environment wins over the file.
   See bin/weatherloc.py for how the location and the BOM sites are found.
 
 Pinning a station by hand, as before location lookup existed, still works:
@@ -70,6 +74,32 @@ import os
 import subprocess
 import sys
 import time
+
+
+def _load_conf():
+    """weather.conf, beside widgets/ (so ~/.config/conky/gruvbox-dark/), as
+    KEY=value lines. Anything already in the environment wins over it."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                        "weather.conf")
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.split("#", 1)[0].strip()
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[7:].strip()
+        value = value.strip().strip("'\"")
+        if key.startswith("WEATHER_") and value:
+            os.environ.setdefault(key, value)
+
+
+_load_conf()
 
 # The network modules (urllib, gzip, re, ElementTree) are imported inside
 # fetch(): conky re-runs this every second to keep the refresh icon live, and
