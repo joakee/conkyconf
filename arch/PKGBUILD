@@ -2,7 +2,7 @@
 
 pkgname=conky-gruvbox-dark-git
 _pkgname=conky-gruvbox-dark
-pkgver=r35.a3702a7
+pkgver=r37.f417717
 pkgrel=1
 pkgdesc="Gruvbox-dark conky widget stack: rounded cards for CPU, memory, weather, fuel prices, now playing, batteries and countdowns"
 arch=('any')

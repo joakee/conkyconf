@@ -40,6 +40,17 @@ other desktops run one; XFCE and most window managers do not. When none is
 running, the demo agent GeoClue ships is started for the length of the
 lookup and stopped again after it.
 
+Place name
+----------
+The card is labelled with where it is, not with the BOM station it reads
+from. A GeoClue fix good to GOOD_M, or a fixed LAT,LON, is turned into a
+suburb by OpenStreetMap's Nominatim reverse geocoder
+(nominatim.openstreetmap.org, ODbL). Only the coordinates rounded to three
+decimals (~100 m) are sent, and each answer is cached, so it is asked once per
+place, well inside Nominatim's usage policy. A coarser fix is named only down
+to the city, since its suburb would be a guess; an IP location keeps the city
+ipinfo.io gave. If no name can be had, the caller falls back to the station's.
+
 BOM coverage
 ------------
 The nearest open BOM automatic weather station with a WMO id is found from
@@ -93,6 +104,13 @@ PRECIS_PRODUCTS = {
 }
 
 GEO_SOURCES = ("https://ipinfo.io/json", "https://ipapi.co/json/")
+REVERSE_URL = (
+    "https://nominatim.openstreetmap.org/reverse?format=jsonv2"
+    "&lat={lat:.3f}&lon={lon:.3f}&zoom={zoom}&accept-language=en"
+)
+# Nominatim address fields, most specific first, that name the place.
+PLACE_KEYS = ("suburb", "town", "village", "hamlet", "city_district",
+              "city", "municipality", "county")
 
 METHOD = os.environ.get("WEATHER_GEOLOCATION", "ip").strip().lower() or "ip"
 
@@ -115,6 +133,10 @@ def _paths(cache_dir):
             os.path.join(cache_dir, "bom-index.json"))
 
 
+def _places_path(cache_dir):
+    return os.path.join(cache_dir, "places.json")
+
+
 def index_path(cache_dir):
     return _paths(cache_dir)[1]
 
@@ -132,6 +154,23 @@ def _save(path, obj):
     with open(tmp, "w") as f:
         json.dump(obj, f)
     os.replace(tmp, path)
+
+
+def geohash(lat, lon, n=6):
+    """Standard geohash. Six characters is a ~1.2 x 0.6 km cell, the size
+    the BOM website API keys its location forecasts by."""
+    chars = "0123456789bcdefghjkmnpqrstuvwxyz"
+    lat_r, lon_r = [-90.0, 90.0], [-180.0, 180.0]
+    out, bits, ch, even = "", 0, 0, True
+    while len(out) < n:
+        rng, v = (lon_r, lon) if even else (lat_r, lat)
+        mid = (rng[0] + rng[1]) / 2
+        ch = ch * 2 + (v >= mid)
+        rng[0 if v >= mid else 1] = mid
+        even, bits = not even, bits + 1
+        if bits == 5:
+            out, bits, ch = out + chars[ch], 0, 0
+    return out
 
 
 def km(lat1, lon1, lat2, lon2):
@@ -320,6 +359,31 @@ def locate(cache_dir, get, timeout, force=False):
     loc["method"] = METHOD
     _save(path, loc)
     return loc
+
+
+def place_name(cache_dir, get, loc, timeout):
+    """"Suburb, State" for a location from locate(), or None."""
+    if loc.get("src") in [u.split("/")[2] for u in GEO_SOURCES]:
+        name = ", ".join(x for x in (loc.get("city"), loc.get("region")) if x)
+        return name or None
+    fine = loc.get("src") == "fixed" or (loc.get("accuracy") or 1e9) <= GOOD_M
+    zoom = 16 if fine else 10
+    key = f"{loc['lat']:.3f},{loc['lon']:.3f},{zoom}"
+    path = _places_path(cache_dir)
+    places = _load(path) or {}
+    if key in places:
+        return places[key]
+    d = json.loads(get(REVERSE_URL.format(lat=loc["lat"], lon=loc["lon"],
+                                          zoom=zoom), timeout))
+    addr = d.get("address") or {}
+    here = next((addr[k] for k in PLACE_KEYS if addr.get(k)), None)
+    if not here:
+        return None
+    name = ", ".join(x for x in (here, addr.get("state")) if x)
+    places[key] = name
+    # A handful of places is all a laptop visits; keep the newest 100.
+    _save(path, dict(list(places.items())[-100:]))
+    return name
 
 
 # ── BOM index ─────────────────────────────────────────────────

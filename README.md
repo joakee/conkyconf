@@ -66,6 +66,15 @@ Wayfire's `layer-output` plugin; `wayland/README.md` has the details.
     `/etc/geoclue/conf.d/90-conky-gruvbox-dark.conf` to allow the card, and
     on desktops without a GeoClue agent (XFCE, most window managers) the card
     starts GeoClue's demo agent only for the few seconds of each lookup.
+  - The card is labelled with the suburb you are in (OpenStreetMap
+    Nominatim, from coordinates rounded to ~100 m, cached per place), not
+    the BOM station it reads from; an IP location gets the city only.
+  - `WEATHER_FORECAST` picks the forecast: `precis` (default) uses BOM's
+    public products, whose finest level is the precis area (Perth and about
+    a dozen metro suburbs). `bom-api` uses the API behind BOM's website for
+    your own suburb's forecast; BOM's terms on that API say "You must not
+    use, copy or share it", so it is off unless you turn it on. It falls back
+    to `precis` if the API fails.
   - To pin a spot, set `WEATHER_LOCATION=-31.95,115.86` in `weather.conf`.
     To pin a BOM station the way it worked before, set `WEATHER_WMO` (see the
     docstring in `bin/weather.py`).

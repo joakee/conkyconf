@@ -15,10 +15,18 @@ Bureau's standard copyright terms (http://www.bom.gov.au/other/copyright.shtml):
                 condition, min/max and (metro areas only) the UV alert: the
                 AWS reports no present-weather field.
 
-Deliberately NOT api.weather.bom.gov.au. That endpoint is the undocumented
+Not api.weather.bom.gov.au by default. That endpoint is the undocumented
 backend for the Bureau's own website and every response it returns says
 "You must not use, copy or share it". The products above are the publicly
-published equivalents and carry no such restriction.
+published equivalents and carry no such restriction. Their finest forecast,
+though, is the precis area -- a dozen or so places per capital -- where the
+API has a forecast for every suburb (from the Bureau's gridded forecasts,
+which are no longer on its anonymous FTP). WEATHER_FORECAST=bom-api opts in
+to taking the condition, min/max and UV from the API for the card's own
+location, once per refresh, falling back to the precis if it fails. That is
+a choice for whoever runs the card to make with the Bureau's terms in mind,
+so it is off unless asked for. Observations still come from the public
+product above.
 
 The hourly temperature row (next 12 h) and the 24 h rainfall graph come from
 Open-Meteo's hourly
@@ -54,6 +62,7 @@ Env:
   WEATHER_GEOLOCATION  how "auto" finds the location: "ip" (default) or
                     "geoclue"
   WEATHER_GEO_TTL   seconds a looked-up location is trusted (default 3600)
+  WEATHER_FORECAST  "precis" (default) or "bom-api"; see above
   Any of these can also go in weather.conf beside widgets/, which is where
   they are meant to be set; the environment wins over the file.
   See bin/weatherloc.py for how the location and the BOM sites are found.
@@ -124,6 +133,10 @@ OPEN_METEO_URL = (
     "&daily=temperature_2m_max,temperature_2m_min,uv_index_max&forecast_days=1"
     "&timeformat=unixtime&timezone=auto"
 )
+# Where the forecast comes from: "precis" (the default, BOM's public products)
+# or "bom-api" (the BOM website's API; see the docstring).
+FORECAST = os.environ.get("WEATHER_FORECAST", "precis").strip().lower()
+BOM_API = "https://api.weather.bom.gov.au/v1"
 # Where the card last was. Used as the hourly forecast's location while a
 # pinned station's own coordinates are unknown.
 HOME = (-31.95, 115.86)
@@ -195,6 +208,15 @@ GLYPH = {
     19: "\U000F0898",                          # tropical cyclone
 }
 FALLBACK = ("\U000F0599", "\U000F0594")
+
+# The BOM website API's icon descriptors, as the precis icon codes above.
+API_ICON = {
+    "sunny": 1, "clear": 2, "mostly_sunny": 3, "partly_cloudy": 3,
+    "cloudy": 4, "hazy": 6, "haze": 6, "light_rain": 8, "windy": 9,
+    "fog": 10, "shower": 11, "rain": 12, "dusty": 13, "dust": 13,
+    "frost": 14, "snow": 15, "storm": 16, "light_shower": 17,
+    "heavy_shower": 18, "tropical_cyclone": 19, "cyclone": 19,
+}
 
 # Open-Meteo's WMO weather codes, as (BOM icon code, text), so a fallback
 # reading draws with the same glyphs as a BOM one.
@@ -324,6 +346,41 @@ def precis(url, name, timeout):
     return out
 
 
+def bom_api(lat, lon, timeout):
+    """Today's forecast for the point itself, from the BOM website's API.
+
+    Opt-in (WEATHER_FORECAST=bom-api): see the docstring for why it is not the
+    default. Returns the same fields as precis(), plus "area", the name BOM
+    gives the location the forecast is for.
+    """
+    import weatherloc
+
+    gh = weatherloc.geohash(lat, lon, 6)
+    where = json.loads(get(f"{BOM_API}/locations/{gh}", timeout))["data"]
+    days = json.loads(get(f"{BOM_API}/locations/{gh}/forecasts/daily",
+                          timeout))["data"]
+    if not days:
+        raise ValueError(f"no daily forecast for {gh}")
+    today = days[0]
+    # Today's min and max normally both stay in the forecast all day (the
+    # precis drops the min once it has passed); if one ever goes missing,
+    # take the first day that has both, as precis() does.
+    both = next((d for d in days
+                 if d.get("temp_min") is not None
+                 and d.get("temp_max") is not None), {})
+    uv = today.get("uv") or {}
+    category = (uv.get("category") or "").replace("_", " ").title() or None
+    return {
+        "icon": API_ICON.get(today.get("icon_descriptor")),
+        "cond": (today.get("short_text") or "").strip().rstrip("."),
+        "temp_min": both.get("temp_min"),
+        "temp_max": both.get("temp_max"),
+        "uv_index": uv.get("max_index"),
+        "uv_category": category if uv.get("max_index") is not None else None,
+        "area": where.get("name") or gh,
+    }
+
+
 def fetch(timeout, force_geo=False, build_index=True):
     """Pull everything and replace the cache atomically. Raises on failure,
     which leaves the previous good reading in place."""
@@ -361,7 +418,16 @@ def fetch(timeout, force_geo=False, build_index=True):
         and abs(prev["lat"] - lat) < 0.05 and abs(prev["lon"] - lon) < 0.05
     )
     fc = None
-    if area:
+    # The API covers Australia only; a rough box keeps a fixed point abroad
+    # (which has no country to go by) from asking it.
+    in_au = -44.5 <= lat <= -9 and 112 <= lon <= 154.5
+    if FORECAST == "bom-api" and in_au:
+        try:
+            fc = bom_api(lat, lon, timeout)
+            area = (None, fc.pop("area"))
+        except Exception as exc:
+            print(f"bom-api: {exc}", file=sys.stderr)
+    if fc is None and area:
         try:
             fc = precis(area[0], area[1], timeout)
         except Exception as exc:
@@ -389,8 +455,20 @@ def fetch(timeout, force_geo=False, build_index=True):
         uv = round(day["uv_index_max"])
         fc["uv_index"], fc["uv_category"] = uv, uv_category(uv)
 
+    # Labelled with where the card is, falling back to the station's name.
+    place = None
+    if loc:
+        import weatherloc
+
+        try:
+            place = weatherloc.place_name(CACHE_DIR, get, loc, timeout)
+        except Exception as exc:
+            print(f"place name: {exc}", file=sys.stderr)
+
     if rec is not None:
-        where = ", ".join(x for x in (rec.get("name"), head.get("state")) if x)
+        where = place or ", ".join(
+            x for x in (rec.get("name"), head.get("state")) if x
+        )
         data = {
             "loc": where,
             "temp": rec["air_temp"],
@@ -401,9 +479,7 @@ def fetch(timeout, force_geo=False, build_index=True):
             "station": (rec.get("name") or "") + " " + str(rec.get("wmo") or ""),
         }
     else:
-        where = ", ".join(
-            x for x in ((loc or {}).get("city"), (loc or {}).get("region")) if x
-        ) or f"{lat:.2f}, {lon:.2f}"
+        where = place or f"{lat:.2f}, {lon:.2f}"
         t = cur.get("time")
         data = {
             "loc": where,
