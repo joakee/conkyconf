@@ -46,10 +46,15 @@ Needs Alpine edge (or 3.25 once it's out): 3.24 ships conky 1.24.
 doas apk add alpine-sdk
 doas addgroup $USER abuild  # then log out and back in
 abuild-keygen -a -i         # once: the key abuild signs packages with
-cd alpine && abuild -r
-doas apk add --repository ~/.local/share/abuild/local conky-gruvbox-dark
+cd alpine && abuild -r -P ~/packages
+doas apk add --repository ~/packages/conkyconf conky-gruvbox-dark
 conky-gruvbox-dark install  # as your user, same as on Arch
 ```
+
+abuild names the repo after the folder `alpine/` is in: `conkyconf` for a plain
+clone, so adjust the `apk add` path if you cloned it under another name. `-P` fixes
+where the repo goes, since the default differs between Alpine releases.
+On 3.24, `abuild -r` stops with `conky-1.24.0-r0 breaks ... conky>=1.25`.
 
 The APKBUILD builds a pinned commit, not the checkout it sits in: to package a
 newer one, set `_commit` and `pkgver` (`0_git<commit date>`), then run `abuild checksum`.
