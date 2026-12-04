@@ -17,6 +17,7 @@ drawing helpers and Python data-source scripts.
 - `wayland/` — the same stack running under Wayland (Wayfire); see `wayland/README.md`.
 - `attic/` — earlier/replaced versions kept for reference.
 - `arch/` — Arch Linux package (`PKGBUILD`) and its `conky-gruvbox-dark` setup command.
+- `alpine/` — Alpine Linux package (`APKBUILD`); it installs the same setup command from `arch/`.
 
 ## Installing on Arch
 
@@ -36,6 +37,25 @@ and deletes the login entry
 Under Wayland, `conky-gruvbox-dark start` runs `wayland/start.sh` instead of `start.sh`,
 so the same login entry works in both sessions. Wayland needs conky 1.25.4 or newer and
 Wayfire's `layer-output` plugin; `wayland/README.md` has the details.
+
+## Installing on Alpine
+
+Needs Alpine edge (or 3.25 once it's out): 3.24 ships conky 1.24.
+
+```sh
+doas apk add alpine-sdk
+doas addgroup $USER abuild  # then log out and back in
+abuild-keygen -a -i         # once: the key abuild signs packages with
+cd alpine && abuild -r
+doas apk add --repository ~/.local/share/abuild/local conky-gruvbox-dark
+conky-gruvbox-dark install  # as your user, same as on Arch
+```
+
+The APKBUILD builds a pinned commit, not the checkout it sits in: to package a
+newer one, set `_commit` and `pkgver` (`0_git<commit date>`), then run `abuild checksum`.
+Alpine has no optional dependencies, so the install message lists the extras
+(picom, upower, geoclue, ...). Maple Mono NF CN isn't packaged on Alpine: put its
+`.ttf` files in `~/.local/share/fonts`.
 
 ## Notes
 

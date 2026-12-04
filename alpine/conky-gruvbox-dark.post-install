@@ -1,0 +1,16 @@
+#!/bin/sh
+cat <<'MSG'
+* To set the widgets up for a user, run as that user (not root):
+*     conky-gruvbox-dark install
+* It copies the stack to ~/.config/conky/gruvbox-dark, starts it at login
+* and starts it now.
+*
+* Optional extras:
+*   picom                          translucent, rounded cards
+*   upower (+ rc-update add dbus)  laptop battery on the batteries card
+*   libimobiledevice-progs         iPhone battery on the batteries card
+*   geoclue py3-gobject3           Wi-Fi location for the weather card
+* The cards use the Maple Mono NF CN font, which Alpine does not package:
+* put its .ttf files in ~/.local/share/fonts.
+MSG
+exit 0

@@ -1,0 +1,7 @@
+#!/bin/sh
+cat <<'MSG'
+* Your copy in ~/.config/conky/gruvbox-dark is brought up to date at your
+* next login, or now with:  conky-gruvbox-dark start
+* Files you have edited are kept; look for .pacnew files beside them.
+MSG
+exit 0

@@ -1,0 +1,38 @@
+pkgname=conky-gruvbox-dark
+_commit=6fbca98e76f5c229b19a78c30ba892202c5bc613
+pkgver=0_git20261203
+pkgrel=0
+pkgdesc="Gruvbox-dark conky widget stack: rounded cards for CPU, memory, weather, fuel prices, now playing, batteries and countdowns"
+url="https://github.com/joakee/conkyconf"
+arch="noarch"
+license="LicenseRef-unknown"
+depends="
+	busctl
+	conky>=1.25
+	imagemagick
+	py3-xlib
+	python3
+	util-linux-misc
+	"
+install="$pkgname.post-install $pkgname.post-upgrade $pkgname.pre-deinstall"
+subpackages="$pkgname-doc"
+source="$pkgname-$_commit.tar.gz::https://github.com/joakee/conkyconf/archive/$_commit.tar.gz"
+builddir="$srcdir/conkyconf-$_commit"
+options="!check" # no test suite
+
+package() {
+	# The stack exactly as it lives in ~/.config/conky/gruvbox-dark, which is
+	# where `conky-gruvbox-dark install` copies it for each user.
+	local share="$pkgdir"/usr/share/$pkgname
+	install -d "$share"
+	cp -r start.sh widget-common.lua weather.conf bin lua widgets wayland "$share"/
+
+	install -Dm644 geoclue/90-conky-gruvbox-dark.conf \
+		"$pkgdir"/etc/geoclue/conf.d/90-conky-gruvbox-dark.conf
+	install -Dm755 arch/conky-gruvbox-dark "$pkgdir"/usr/bin/$pkgname
+	install -Dm644 README.md "$pkgdir"/usr/share/doc/$pkgname/README.md
+}
+
+sha512sums="
+ec43c3ef72fd968b0eef06a869dbcd447b251c36a11e942b00cec782c747ec20baecbcdcfc22980eb32791bd2336c7b2e756c967dc5050a0e53d97c3c915872e  conky-gruvbox-dark-6fbca98e76f5c229b19a78c30ba892202c5bc613.tar.gz
+"

@@ -1,6 +1,8 @@
 __pycache__/
 *.pyc
 *.pre-*
+# ...but not apk install scripts
+!alpine/*.pre-deinstall
 
 # makepkg output under arch/
 arch/src/
@@ -8,3 +10,7 @@ arch/pkg/
 arch/conkyconf/
 arch/*.pkg.tar.*
 arch/*.log
+
+# abuild leftovers under alpine/ (it cleans these up after a successful build)
+alpine/src/
+alpine/pkg/

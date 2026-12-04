@@ -1,0 +1,7 @@
+#!/bin/sh
+cat <<'MSG'
+* To remove the login entry, and your copy, run as each user:
+*     conky-gruvbox-dark uninstall
+* then delete ~/.config/conky/gruvbox-dark
+MSG
+exit 0
