@@ -5,8 +5,8 @@ UPower is the same source xfce4-power-manager reads, so whatever shows up in
 its Devices tab shows up here: the laptop pack, HID++ peripherals behind a
 Logitech receiver, and Bluetooth devices that publish org.bluez.Battery1.
 
-Two device classes are read elsewhere and merged in, because UPower's own
-answer for them is wrong or absent. Both modules are optional -- if either
+Extra device classes are read elsewhere and merged in, because UPower's own
+answer for them is wrong or absent. These modules are optional -- if any
 raises or has nothing current, UPower's view is used unchanged.
 
   AirPods    what BlueZ publishes is one coarse number, so airpods.py asks
@@ -17,6 +17,8 @@ raises or has nothing current, UPower's view is used unchanged.
              its iDevice backend discovers devices through udev. idevices.py
              goes through usbmux instead, which reaches them over wi-fi too,
              and its entry replaces UPower's whenever both have the device.
+  Corsair    openlinkhub.py reads the local OpenLinkHub battery API for wireless
+             headsets, mice, keyboards and controllers absent from UPower.
 
 Two outputs, both produced in one run:
 
@@ -193,6 +195,7 @@ def collect():
             "full":     p.get("State") == 4,
             "order":    (0 if mains else 1, KIND_ORDER.get(kind, 99), name),
             "_model":   p.get("Model") or "",
+            "_serial":  p.get("Serial") or "",
         })
 
     # Every single device refusing to answer is a bus that dropped out from
@@ -202,10 +205,12 @@ def collect():
 
     out = swap_in_airpods(out)
     out = add_idevices(out)
+    out = add_openlinkhub(out)
     out.sort(key=lambda d: d["order"])
     for d in out:
         d.pop("order", None)
         d.pop("_model", None)
+        d.pop("_serial", None)
     return out
 
 
@@ -255,6 +260,45 @@ def add_idevices(devices):
     for d in found:
         d["order"] = (1, KIND_ORDER.get(d.pop("_kind"), 99), d["name"])
         devices.append(d)
+    return devices
+
+
+def add_openlinkhub(devices):
+    """Prefer OpenLinkHub's exact readings to UPower's entry for the same device.
+
+    Use serials when both sources have them; otherwise compare the full model
+    (with vendor/whitespace normalised). Never merge different known serials
+    just because two peripherals are the same model.
+    """
+    try:
+        import openlinkhub
+        found = openlinkhub.read()
+    except Exception:
+        return devices
+
+    def model_key(name):
+        return shorten(name).casefold()
+
+    def same(device, reading):
+        serial = device.get("_serial")
+        if serial and reading["serial"]:
+            return serial.casefold() == reading["serial"].casefold()
+        model = device.get("_model")
+        return bool(model) and model_key(model) == model_key(reading["model"])
+
+    devices = [d for d in devices if not any(same(d, r) for r in found)]
+    for r in found:
+        name, kind = shorten(r["model"]), r["kind"]
+        devices.append({
+            "name": name,
+            "glyph": GLYPH.get(kind, UNKNOWN_GLYPH),
+            "pct": r["pct"],
+            "coarse": False,
+            "level": 1,
+            "charging": r["charging"],
+            "full": r["full"],
+            "order": (1, KIND_ORDER.get(kind, 99), name),
+        })
     return devices
 
 

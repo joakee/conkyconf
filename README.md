@@ -64,6 +64,17 @@ Alpine has no optional dependencies, so the install message lists the extras
 
 ## Notes
 
+- Corsair wireless peripheral batteries are read automatically from a running
+  [OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub) service at
+  `http://127.0.0.1:27003/api/batteryStats`. This includes the HS80 MAX WIRELESS,
+  plus mice, keyboards and controllers supported by OpenLinkHub. No extra Python
+  packages or device permissions are needed. The card refreshes every 15 seconds,
+  shows charging/full status when supplied, and omits disconnected devices.
+  Older OpenLinkHub versions without connection/charging fields show the level
+  only; upgrade OpenLinkHub for reliable disconnect detection.
+  If its address/port differs, set `OPENLINKHUB_URL` (the base URL, without `/api`)
+  in the environment used to launch Conky. An unavailable service leaves the other
+  battery sources working; matching UPower entries are replaced to avoid duplicates.
 - ~~Battery percentage for AirPods is read via the AAP L2CAP protocol (PSM
   0x1001), falling back to the encrypted BLE advertisement when a nearby
   iPhone has stolen that session.~~ Now pulls data from [podctl](https://github.com/Rockykln/podctl).
